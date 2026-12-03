@@ -85,3 +85,9 @@ class MakeTrainStageDefaultsTest(TestCase):
         args = make_args("train")
         self.assertEqual(args[args.index("--sft-nproc-per-node") + 1], "1")
         self.assertNotIn("--override", args)
+
+    def test_checkpoint_archive_interval_is_opt_in(self):
+        args, _, _ = stage_config()
+        self.assertEqual(args.archive_every_n_subsets, 0)
+        args, _, _ = stage_config("TRAIN_STAGE_ARCHIVE_EVERY_N_SUBSETS=4")
+        self.assertEqual(args.archive_every_n_subsets, 4)

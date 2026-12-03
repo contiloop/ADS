@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Mapping
 
 from config_loader import compose_config
@@ -19,7 +21,7 @@ from train import (
     _read_phase_state,
     _subset_root,
 )
-from sft_train import estimate_update_steps_for_rows
+from sft_train import _sft_stage_state_path, estimate_update_steps_for_rows
 from wandb_logging import eval_metric_payload, log_wandb_metrics, subset_summary_payload
 
 
@@ -222,6 +224,42 @@ def _should_eval_after_subset(
     return bool(args.eval_on_final_subset and subset_idx == stage_end - 1)
 
 
+def _should_archive_checkpoint(*, every_n: int, run_start: int, stage_end: int, subset_idx: int) -> bool:
+    completed_subsets = subset_idx - run_start + 1
+    return every_n > 0 and (completed_subsets % every_n == 0 or subset_idx == stage_end - 1)
+
+
+def _archive_subset_checkpoint(
+    cfg: Mapping[str, Any], *, subset_idx: int, allow_missing: bool,
+) -> dict[str, str]:
+    checkpoint_root = Path(str(_get(cfg, "paths.checkpoint_dir")))
+    state_path = _sft_stage_state_path(checkpoint_root, subset_idx)
+    state = _read_json_if_exists(state_path)
+    step = state.get("actual_global_step")
+    if state.get("status") != "completed" or not isinstance(step, int):
+        if allow_missing:
+            return {"status": "unavailable", "reason": f"missing completed state in {state_path}"}
+        raise SystemExit(f"cannot archive subset_{subset_idx:03d}: missing completed state in {state_path}")
+
+    source = checkpoint_root / f"checkpoint-{step}"
+    archive_root = Path(str(_get(cfg, "paths.artifact_root"))) / "checkpoint_archive"
+    destination = archive_root / f"subset_{subset_idx:03d}" / source.name
+    if destination.is_dir():
+        return {"status": "archived", "path": str(destination)}
+    if not source.is_dir():
+        if allow_missing:
+            return {"status": "unavailable", "reason": f"rolling checkpoint no longer exists at {source}"}
+        raise SystemExit(f"cannot archive subset_{subset_idx:03d}: checkpoint is missing at {source}")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with progress_context("stage checkpoint archive", subset=f"subset_{subset_idx:03d}", step=step):
+        with TemporaryDirectory(prefix=".copy-", dir=destination.parent) as temp_dir:
+            staged = Path(temp_dir) / source.name
+            shutil.copytree(source, staged)
+            staged.rename(destination)
+    return {"status": "archived", "path": str(destination)}
+
+
 def _write_stage_summary(path: Path, summary: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -236,6 +274,8 @@ def _metric_step_from_subset_summary(summary: Mapping[str, Any]) -> int | None:
 
 
 def run_stage(args: argparse.Namespace) -> dict[str, Any]:
+    if args.archive_every_n_subsets < 0:
+        raise SystemExit("archive-every-n-subsets must be >= 0")
     cfg = compose_config(args.config, overrides=args.override)
     run_start_subset = int(_get(cfg, "run.subset_start", 0) or 0)
     start_subset = int(args.subset_idx if args.subset_idx is not None else run_start_subset)
@@ -264,6 +304,7 @@ def run_stage(args: argparse.Namespace) -> dict[str, Any]:
         "resume_mode": args.resume,
         "dry_run": bool(args.dry_run),
         "force": bool(args.force),
+        "archive_every_n_subsets": args.archive_every_n_subsets,
         "eval_every_n_subsets": int(args.eval_every_n_subsets or 0),
         "eval_anchor_subset": run_start_subset,
         "eval_on_final_subset": bool(args.eval_on_final_subset),
@@ -290,9 +331,20 @@ def run_stage(args: argparse.Namespace) -> dict[str, Any]:
             "subset_idx": subset_idx,
             "subset_name": f"subset_{subset_idx:03d}",
         }
+        archive_due = not args.dry_run and _should_archive_checkpoint(
+            every_n=args.archive_every_n_subsets,
+            run_start=run_start_subset,
+            stage_end=stage_end,
+            subset_idx=subset_idx,
+        )
         if _is_completed_subset(cfg, subset_idx) and not args.force:
             subset_record["status"] = "skipped_completed"
             subset_record["summary_path"] = str(_front_stage_summary_path(cfg, subset_idx))
+            subset_record["summary"] = _read_json_if_exists(_front_stage_summary_path(cfg, subset_idx))
+            if archive_due:
+                subset_record["checkpoint_archive"] = _archive_subset_checkpoint(
+                    cfg, subset_idx=subset_idx, allow_missing=True,
+                )
             summary["subsets"].append(subset_record)
             _write_stage_summary(summary_path, summary)
             progress("stage subset skip", subset=f"subset_{subset_idx:03d}", reason="completed")
@@ -345,6 +397,10 @@ def run_stage(args: argparse.Namespace) -> dict[str, Any]:
         subset_record["status"] = "completed"
         subset_record["summary_path"] = str(_front_stage_summary_path(cfg, subset_idx))
         subset_record["summary"] = _read_json_if_exists(_front_stage_summary_path(cfg, subset_idx))
+        if archive_due:
+            subset_record["checkpoint_archive"] = _archive_subset_checkpoint(
+                cfg, subset_idx=subset_idx, allow_missing=False,
+            )
         metric_step = _metric_step_from_subset_summary(subset_record["summary"])
         subset_metrics = subset_summary_payload(subset_record["summary"])
         log_wandb_metrics(cfg, subset_metrics, step=metric_step, job_type="train-stage", finish=True)
@@ -414,6 +470,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sft-nproc-per-node", type=int, default=1)
     parser.add_argument("--stage-end-subset", type=int, default=None)
     parser.add_argument("--stage-max-subsets", type=int, default=None)
+    parser.add_argument(
+        "--archive-every-n-subsets", type=int, default=0,
+        help="Keep a separate checkpoint after every N completed subsets and after the last subset (0 disables).",
+    )
     parser.add_argument("--eval-every-n-subsets", type=int, default=0)
     parser.add_argument("--eval-config", default=None)
     parser.add_argument("--eval-profile", default="train")

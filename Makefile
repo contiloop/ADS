@@ -39,6 +39,7 @@ TRAIN_FORCE ?= 0
 TRAIN_OVERRIDES ?=
 TRAIN_STAGE_END_SUBSET ?=
 TRAIN_STAGE_MAX_SUBSETS ?=
+TRAIN_STAGE_ARCHIVE_EVERY_N_SUBSETS ?= 0
 EVAL_CONFIG ?= configs/config.yaml
 EVAL_PROFILE ?= val
 EVAL_DATA_PATH ?=
@@ -453,6 +454,7 @@ train-stage:
 		--sft-nproc-per-node "$(SFT_NPROC_PER_NODE)" \
 		$(if $(TRAIN_STAGE_END_SUBSET),--stage-end-subset "$(TRAIN_STAGE_END_SUBSET)",) \
 		$(if $(TRAIN_STAGE_MAX_SUBSETS),--stage-max-subsets "$(TRAIN_STAGE_MAX_SUBSETS)",) \
+		--archive-every-n-subsets "$(TRAIN_STAGE_ARCHIVE_EVERY_N_SUBSETS)" \
 		--eval-every-n-subsets "$(EVAL_EVERY_N_SUBSETS)" \
 		--eval-config "$(EVAL_CONFIG)" \
 		--eval-profile "$(EVAL_PROFILE)" \
