@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,7 +15,15 @@ if str(SRC_ROOT) not in sys.path:
 
 from io_utils import read_jsonl, write_jsonl
 from config_loader import compose_config
-from teacher_generation import TeacherBatchOutput, TeacherOutputItem, run_teacher_generation
+from teacher_generation import (
+    TeacherBatchOutput,
+    TeacherOutputItem,
+    _candidate_item,
+    _parse_teacher_json,
+    _render_user_prompt,
+    _teacher_system_prompt,
+    run_teacher_generation,
+)
 
 
 def _candidate(item_id: str, rank: int) -> dict[str, object]:
@@ -33,6 +42,36 @@ class TeacherPartialResumeTest(TestCase):
 
         self.assertTrue(cfg["teacher"]["resume_partial"])
         self.assertEqual(cfg["teacher"]["max_workers"], 50)
+
+    def test_source_only_teacher_prompt_omits_student_translation(self) -> None:
+        baseline = compose_config(REPO_ROOT / "configs/config.yaml")
+        source_only = compose_config(REPO_ROOT / "configs/config.yaml", ["teacher.source_only=true"])
+        candidate = _candidate("a", 1)
+        baseline_item = _candidate_item(candidate, source_only=baseline["teacher"]["source_only"])
+        source_item = _candidate_item(candidate, source_only=source_only["teacher"]["source_only"])
+
+        template = (REPO_ROOT / "prompts/teacher_user_batch.txt").read_text(encoding="utf-8")
+        self.assertIn("[DRAFT]\ndraft a", _render_user_prompt(template, [baseline_item]))
+        prompt = _render_user_prompt(template, [source_item])
+        self.assertIn("[SOURCE]\nsource a", prompt)
+        self.assertNotIn("[DRAFT]", prompt)
+        self.assertNotIn("draft a", prompt)
+        self.assertEqual(json.loads(_render_user_prompt("{items_json}", [source_item])), [
+            {"id": "a", "source": "source a"},
+        ])
+
+        system_prompt = _teacher_system_prompt(source_only["teacher"])
+        self.assertIn("Translate each English SOURCE directly into Korean.", system_prompt)
+        self.assertNotIn("DRAFT", system_prompt)
+        principles = (REPO_ROOT / "prompts/teacher_translation_principles.txt").read_text(encoding="utf-8").strip()
+        self.assertIn(principles, system_prompt)
+        self.assertIn(principles, _teacher_system_prompt(baseline["teacher"]))
+
+        response = _parse_teacher_json(json.dumps({"items": [{
+            "id": "a", "label": "translated", "final_translation": "번역문",
+            "invalid_reason_ko": None, "errors": [],
+        }]}))
+        self.assertEqual(response.items[0].final_translation, "번역문")
 
     def test_preserves_completed_rows_and_retries_latest_failed_rows(self) -> None:
         with TemporaryDirectory() as tmp:

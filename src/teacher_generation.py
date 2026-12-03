@@ -18,7 +18,7 @@ from progress import progress, progress_context
 from text_tokenization import text_token_ids
 
 
-TeacherLabel = Literal["no_change", "minor", "major", "critical", "invalid"]
+TeacherLabel = Literal["no_change", "minor", "major", "critical", "translated", "invalid"]
 TEACHER_ACCEPTED_LABELS = ("no_change", "minor", "major", "critical")
 INVALID_REASON_KO = "독립적으로 번역하기 어려운 원문"
 INVALID_DRAFT_FORMAT_REASON_KO = "번역문 외의 설명·선택지·분석이 포함된 초안"
@@ -85,7 +85,16 @@ def _read_text(path: str | Path) -> str:
 
 
 def _teacher_system_prompt(teacher_cfg: Mapping[str, Any]) -> str:
-    system_prompt = _read_text(str(teacher_cfg.get("system_prompt_path", "prompts/teacher_system.txt")))
+    prompt_path = (
+        "prompts/teacher_system_source_only.txt"
+        if teacher_cfg.get("source_only", False)
+        else str(teacher_cfg.get("system_prompt_path", "prompts/teacher_system.txt"))
+    )
+    system_prompt = _read_text(prompt_path)
+    principles_marker = "{{TRANSLATION_PRINCIPLES}}"
+    if principles_marker in system_prompt:
+        principles = _read_text("prompts/teacher_translation_principles.txt").rstrip("\n")
+        system_prompt = system_prompt.replace(principles_marker, principles)
     marker = "{{DRAFT_FORMAT_POLICY}}"
     if marker not in system_prompt:
         return system_prompt
@@ -410,12 +419,14 @@ def _pop_teacher_batch_rows(
     return rows
 
 
-def _candidate_item(row: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+def _candidate_item(row: Mapping[str, Any], *, source_only: bool) -> dict[str, Any]:
+    item = {
         "id": str(row["id"]),
         "source": str(row.get("source", "")),
-        "draft": str(row.get("student_translation", "")),
     }
+    if not source_only:
+        item["draft"] = str(row.get("student_translation", ""))
+    return item
 
 
 def _validate_teacher_candidate_drafts(candidates: list[dict[str, Any]]) -> None:
@@ -441,22 +452,11 @@ def _render_user_prompt(template: str, items: list[dict[str, Any]]) -> str:
     items_json = json.dumps(items, ensure_ascii=False, sort_keys=True, indent=2)
     item_blocks: list[str] = []
     for idx, item in enumerate(items, start=1):
-        item_blocks.append(
-            "\n".join(
-                [
-                    f"[ITEM {idx}]",
-                    "[ID]",
-                    str(item["id"]),
-                    "",
-                    "[SOURCE]",
-                    str(item["source"]),
-                    "",
-                    "[DRAFT]",
-                    str(item["draft"]),
-                    f"[/ITEM {idx}]",
-                ]
-            )
-        )
+        lines = [f"[ITEM {idx}]", "[ID]", str(item["id"]), "", "[SOURCE]", str(item["source"])]
+        if "draft" in item:
+            lines.extend(["", "[DRAFT]", str(item["draft"])])
+        lines.append(f"[/ITEM {idx}]")
+        item_blocks.append("\n".join(lines))
     return template.format(
         batch_size=len(items),
         items_json=items_json,
@@ -702,14 +702,14 @@ def _call_batch_with_retries(
     }
 
 
-def _raw_response_row(result: Mapping[str, Any], batch_items: list[dict[str, Any]]) -> dict[str, Any]:
+def _raw_response_row(result: Mapping[str, Any], batch_rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "batch_idx": result["batch_idx"],
         "status": result["status"],
         "provider": result.get("provider"),
         "model": result.get("model"),
         "attempt": result.get("attempt"),
-        "item_ids": [item["id"] for item in batch_items],
+        "item_ids": [str(row["id"]) for row in batch_rows],
         "raw_text": result.get("raw_text", ""),
         "usage": result.get("usage", {}),
         "latency_ms": result.get("latency_ms"),
@@ -800,7 +800,7 @@ def _record_teacher_batch_result(
     raw_rows: list[dict[str, Any]],
     parsed_rows: list[dict[str, Any]],
 ) -> dict[str, TeacherOutputItem]:
-    raw_rows.append(_raw_response_row(result, [_candidate_item(row) for row in batch_rows]))
+    raw_rows.append(_raw_response_row(result, batch_rows))
     parsed_by_id: dict[str, TeacherOutputItem] = {}
     parsed = result.get("parsed")
     if isinstance(parsed, TeacherBatchOutput):
@@ -1032,6 +1032,7 @@ def run_teacher_generation(
     refill_until_target = bool(teacher_cfg.get("refill_until_target", True))
     abort_on_all_failed_window = bool(teacher_cfg.get("abort_on_all_failed_window", True))
     resume_partial = bool(teacher_cfg.get("resume_partial", True))
+    source_only = bool(teacher_cfg.get("source_only", False))
 
     system_prompt = _teacher_system_prompt(teacher_cfg)
     user_template = _read_text(str(teacher_cfg.get("user_prompt_path", "prompts/teacher_user_batch.txt")))
@@ -1131,7 +1132,7 @@ def run_teacher_generation(
                 break
             batch_idx = batch_idx_cursor
             batch_idx_cursor += 1
-            items = [_candidate_item(row) for row in batch_rows]
+            items = [_candidate_item(row, source_only=source_only) for row in batch_rows]
             provider = _choose_provider(providers, seed=seed, batch_idx=batch_idx)
             user_prompt = _render_user_prompt(user_template, items)
             expected_ids = {item["id"] for item in items}
@@ -1329,7 +1330,8 @@ def run_teacher_generation(
         "teacher_degeneration_filter_enabled": teacher_filter_enabled,
         "teacher_reject_over_max_output_tokens": reject_over_max_output_tokens,
         "teacher_target_max_output_tokens": target_max_output_tokens,
-        "teacher_draft_format_policy_path": teacher_cfg.get("draft_format_policy_path"),
+        "teacher_source_only": source_only,
+        "teacher_draft_format_policy_path": None if source_only else teacher_cfg.get("draft_format_policy_path"),
     }
     (subset_dir / "teacher_summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, sort_keys=True, indent=2) + "\n",

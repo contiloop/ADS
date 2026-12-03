@@ -57,6 +57,22 @@ Without overrides, `make train-stage` uses Gemma 4 E2B full fine-tuning with
 Explicit `TRAIN_OVERRIDES`, `EVAL_OVERRIDES`, and `SFT_NPROC_PER_NODE` take
 precedence over these defaults.
 
+### Low-QE ablations
+
+Run each experiment from the repository root after the same setup and prepared-data download as the baseline.
+
+```bash
+# 1. Rank each subset by QE score without allocating candidates by length.
+make train-stage TRAIN_OVERRIDES='data.length_bucket_selection.enabled=false run.id=gemma4_e2b_full_lowqe_no_length_strat_seed42'
+
+# 2. Keep length stratification and give the teacher only the English source.
+make train-stage TRAIN_OVERRIDES='teacher.source_only=true run.id=gemma4_e2b_full_lowqe_source_only_seed42'
+```
+
+Both runs prioritize low QE scores and use the student and teacher output filters.
+In the second run, the student translation is used for QE scoring. The teacher
+translates the English source into Korean without seeing the student translation.
+
 ### Runtime version notes
 
 - Python: `3.11`

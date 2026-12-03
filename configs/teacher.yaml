@@ -1,4 +1,5 @@
 teacher:
+  source_only: false
   max_workers: 50
   batch_size: 4
   candidate_multiplier: 4
