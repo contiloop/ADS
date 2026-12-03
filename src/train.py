@@ -13,7 +13,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from config_loader import compose_config, config_hash, save_effective_config
 from degeneration_filter import classify_student_output
@@ -1273,6 +1273,7 @@ def _run_qe_selection(
     qe_output_path = subset_dir / "runtime_io" / "qe-selection.output.jsonl"
     write_jsonl(qe_input_path, qe_requests)
     if not qe_requests:
+        filter_summary["qe_pool_source_lengths"] = _source_length_summary(cfg, ())
         filter_summary.update(_student_filter_blocked_selection_summary(blocked_rows=[]))
         (subset_dir / "student_filter_summary.json").write_text(
             json.dumps(filter_summary, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
@@ -1304,6 +1305,12 @@ def _run_qe_selection(
         response for response in qe_responses
         if str(response.get("row_id", "")) in clean_row_ids
     ]
+    scored_clean_ids = {
+        str(response["row_id"]) for response in clean_qe_responses if response.get("status") == "ok"
+    }
+    filter_summary["qe_pool_source_lengths"] = _source_length_summary(
+        cfg, (row for row in clean_rows if str(row["id"]) in scored_clean_ids),
+    )
     qe_order_prefix = _qe_selection_rule_prefix(_qe_selection_order(cfg))
     selected = _select_for_teacher(
         cfg=cfg,
@@ -2054,6 +2061,26 @@ def _length_buckets(cfg: Mapping[str, Any]) -> list[tuple[int, int]]:
     return buckets
 
 
+def _source_length_summary(
+    cfg: Mapping[str, Any], rows: Iterable[Mapping[str, Any]],
+) -> dict[str, dict[str, int | float]]:
+    buckets = [(low, high, f"{low}-{high}") for low, high in _length_buckets(cfg)]
+    counts = {label: 0 for _, _, label in buckets}
+    counts.update(unknown=0, out_of_range=0)
+    for row in rows:
+        length = row.get("source_tokens")
+        if not isinstance(length, int) or isinstance(length, bool):
+            counts["unknown"] += 1
+            continue
+        label = next((label for low, high, label in buckets if low <= length <= high), "out_of_range")
+        counts[label] += 1
+    total = sum(counts.values())
+    return {
+        "counts": counts,
+        "ratios": {label: count / total if total else 0.0 for label, count in counts.items()},
+    }
+
+
 def _bucket_index_for_row(row: Mapping[str, Any], buckets: list[tuple[int, int]]) -> int:
     length = _source_token_length(row)
     for idx, (low, high) in enumerate(buckets):
@@ -2556,6 +2583,12 @@ def main() -> None:
                     dataset_path=subset_dir / "sft_train.jsonl",
                 ),
             )
+    sft_path = subset_dir / "sft_train.jsonl"
+    source_lengths = {
+        "qe_pool": student_filter_summary.get("qe_pool_source_lengths"),
+        "qe_selected": _source_length_summary(cfg, selected_rows),
+        "sft_dataset": _source_length_summary(cfg, read_jsonl(sft_path)) if not args.dry_run else None,
+    }
     summary = {
         "run_id": _get(cfg, "run.id"),
         "subset_idx": subset_idx,
@@ -2575,12 +2608,17 @@ def main() -> None:
         ),
         "qe_selection_order": _qe_selection_order(cfg),
         "raw_random_baseline": raw_random_baseline,
+        "length_stratification_enabled": bool(_get(cfg, "data.length_bucket_selection.enabled", True)),
+        "source_lengths": source_lengths,
         "selected_for_teacher_rows": len(selected_rows),
         "all_qe_score_mean": _mean_qe_score_from_file(subset_dir / "qe_scores.jsonl"),
         "selected_qe_score_mean": _mean_qe_score_from_file(subset_dir / "golden_pairs.jsonl"),
+        "teacher_requested_candidate_rows": teacher_summary.get("teacher_requested_candidate_rows", 0),
         "teacher_accepted_rows": teacher_summary.get("teacher_accepted_rows", 0),
         "teacher_rejected_rows": teacher_summary.get("teacher_rejected_rows", 0),
         "teacher_shortfall_rows": teacher_summary.get("teacher_shortfall_rows", 0),
+        "teacher_source_only": teacher_summary.get("teacher_source_only"),
+        "teacher_request_audit": teacher_summary.get("teacher_request_audit"),
         "teacher_label_counts": teacher_summary.get("teacher_label_counts", {}),
         "teacher_label_ratios": teacher_summary.get("teacher_label_ratios", {}),
         "sft_rows": sft_summary.get("sft_rows", 0),

@@ -429,6 +429,19 @@ def _candidate_item(row: Mapping[str, Any], *, source_only: bool) -> dict[str, A
     return item
 
 
+def _teacher_request_audit(request_rows: list[dict[str, Any]]) -> dict[str, int]:
+    audit = dict(request_items=0, items_with_draft_field=0, items_with_student_draft=0, items_without_audit=0)
+    for request in request_rows:
+        item_count = len(request.get("item_ids", []))
+        audit["request_items"] += item_count
+        if "items_with_draft_field" not in request or "items_with_student_draft" not in request:
+            audit["items_without_audit"] += item_count
+            continue
+        audit["items_with_draft_field"] += request["items_with_draft_field"]
+        audit["items_with_student_draft"] += request["items_with_student_draft"]
+    return audit
+
+
 def _validate_teacher_candidate_drafts(candidates: list[dict[str, Any]]) -> None:
     missing: list[str] = []
     for row in candidates:
@@ -1143,6 +1156,8 @@ def run_teacher_generation(
                     "model": provider.get("model"),
                     "item_ids": sorted(expected_ids),
                     "batch_size": len(items),
+                    "items_with_draft_field": sum("draft" in item for item in items),
+                    "items_with_student_draft": sum(bool(item.get("draft", "").strip()) for item in items),
                     "system_prompt": system_prompt,
                     "user_prompt": user_prompt,
                 }
@@ -1331,6 +1346,7 @@ def run_teacher_generation(
         "teacher_reject_over_max_output_tokens": reject_over_max_output_tokens,
         "teacher_target_max_output_tokens": target_max_output_tokens,
         "teacher_source_only": source_only,
+        "teacher_request_audit": _teacher_request_audit(request_rows),
         "teacher_draft_format_policy_path": None if source_only else teacher_cfg.get("draft_format_policy_path"),
     }
     (subset_dir / "teacher_summary.json").write_text(

@@ -258,3 +258,9 @@ class TeacherPartialResumeTest(TestCase):
             self.assertEqual(summary["teacher_resumed_retry_rows"], 1)
             self.assertEqual(summary["teacher_requested_candidate_rows"], 4)
             self.assertEqual(summary["teacher_skipped_candidate_rows"], 1)
+            self.assertEqual(summary["teacher_request_audit"], {
+                "request_items": 5,
+                "items_with_draft_field": 2,
+                "items_with_student_draft": 2,
+                "items_without_audit": 3,
+            })

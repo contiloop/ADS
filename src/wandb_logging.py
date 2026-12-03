@@ -193,9 +193,14 @@ def subset_summary_payload(summary: Mapping[str, Any]) -> dict[str, Any]:
         "subset/filtered_rows": summary.get("student_filter_fail_rows"),
         "subset/filter_blocked_selection_rows": summary.get("student_filter_blocked_selection_rows"),
         "subset/qe_selection_order": summary.get("qe_selection_order"),
+        "subset/length_stratification_enabled": summary.get("length_stratification_enabled"),
         "subset/selected_for_teacher_rows": summary.get("selected_for_teacher_rows"),
         "subset/all_qe_score_mean": summary.get("all_qe_score_mean"),
         "subset/selected_qe_score_mean": summary.get("selected_qe_score_mean"),
+        "subset/teacher_source_only": summary.get("teacher_source_only"),
+        "subset/teacher_requested_candidate_rows": summary.get("teacher_requested_candidate_rows"),
+        "subset/teacher_accepted_rows": summary.get("teacher_accepted_rows"),
+        "subset/teacher_rejected_rows": summary.get("teacher_rejected_rows"),
         "subset/sft_rows": summary.get("sft_rows"),
         "train/global_step": summary.get("sft_training_global_step"),
     }
@@ -204,4 +209,13 @@ def subset_summary_payload(summary: Mapping[str, Any]) -> dict[str, Any]:
         for label, ratio in teacher_label_ratios.items():
             if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
                 payload[f"subset/teacher_label_ratios/{label}"] = float(ratio)
+    for stage, lengths in (summary.get("source_lengths") or {}).items():
+        if lengths is None:
+            continue
+        for bucket, count in lengths["counts"].items():
+            prefix = f"subset/source_lengths/{stage}/{bucket}"
+            payload[f"{prefix}/count"] = count
+            payload[f"{prefix}/ratio"] = lengths["ratios"][bucket]
+    for name, count in (summary.get("teacher_request_audit") or {}).items():
+        payload[f"subset/teacher_request_audit/{name}"] = count
     return payload
