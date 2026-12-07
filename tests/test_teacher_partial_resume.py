@@ -22,6 +22,7 @@ from teacher_generation import (
     _parse_teacher_json,
     _render_user_prompt,
     _teacher_system_prompt,
+    _teacher_window_batches,
     run_teacher_generation,
 )
 
@@ -42,6 +43,33 @@ class TeacherPartialResumeTest(TestCase):
 
         self.assertTrue(cfg["teacher"]["resume_partial"])
         self.assertEqual(cfg["teacher"]["max_workers"], 50)
+
+    def test_parser_repairs_format_slips_without_touching_label_or_translation(self) -> None:
+        parsed = _parse_teacher_json(json.dumps({"items": [{
+            "id": "a", "label": "major", "final_translation": "번역문",
+            "errors": [
+                {"error_type": "style", "reason_ko": "이유"},
+                {"error_span_target": "x", "source_span": "y", "correction": "z"},
+            ],
+        }]}))
+        item = parsed.items[0]
+        self.assertEqual((item.label, item.final_translation, item.invalid_reason_ko), ("major", "번역문", None))
+        self.assertEqual([error.error_type for error in item.errors], ["other", "other"])
+        self.assertEqual((item.errors[0].correction, item.errors[1].reason_ko), (None, ""))
+        with self.assertRaises(ValueError):
+            _parse_teacher_json(json.dumps({"items": [{"id": "a", "label": "great", "errors": []}]}))
+
+    def test_refill_window_shrinks_to_rows_still_needed(self) -> None:
+        def window(accepted: int, rejected: int) -> int:
+            return _teacher_window_batches(
+                max_batches=50, batch_size=4, target=1000, accepted=accepted, rejected=rejected,
+            )
+
+        self.assertEqual(window(0, 0), 50)
+        self.assertEqual(window(0, 200), 50)
+        self.assertEqual(window(679, 121), 50)
+        self.assertEqual(window(862, 138), 41)
+        self.assertEqual(window(999, 150), 1)
 
     def test_source_only_teacher_prompt_omits_student_translation(self) -> None:
         baseline = compose_config(REPO_ROOT / "configs/config.yaml")

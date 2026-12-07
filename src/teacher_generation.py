@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -58,6 +59,46 @@ class TeacherOutputItem(BaseModel):
 
 class TeacherBatchOutput(BaseModel):
     items: list[TeacherOutputItem]
+
+
+def _fill_teacher_format_gaps(data: Any) -> Any:
+    """Repair format-only slips in a teacher reply so one bad annotation does not void the whole batch.
+
+    Only values that would fail validation are touched: a missing nullable field becomes null and an
+    error_type outside the allowed list becomes "other". Labels and translations are left as returned.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return data
+    allowed_error_types = set(TeacherErrorType.__args__)
+    for item in data["items"]:
+        if not isinstance(item, dict):
+            continue
+        item.setdefault("final_translation", None)
+        item.setdefault("invalid_reason_ko", None)
+        errors = item.get("errors")
+        if not isinstance(errors, list):
+            item["errors"] = []
+            continue
+        for error in errors:
+            if not isinstance(error, dict):
+                continue
+            for key in ("error_span_target", "source_span", "correction"):
+                error.setdefault(key, None)
+            if error.get("error_type") not in allowed_error_types:
+                error["error_type"] = "other"
+            if not isinstance(error.get("reason_ko"), str):
+                error["reason_ko"] = ""
+    return data
+
+
+def _teacher_window_batches(*, max_batches: int, batch_size: int, target: int, accepted: int, rejected: int) -> int:
+    """Batches to send in the next refill window: no more than the rows still needed call for."""
+    remaining = target - accepted
+    if remaining <= 0 or accepted <= 0:
+        return max_batches
+    accept_rate = accepted / (accepted + rejected)
+    needed = math.ceil(remaining / accept_rate / batch_size)
+    return max(1, min(max_batches, needed))
 
 
 def _normalize_teacher_output_item(item: TeacherOutputItem) -> TeacherOutputItem:
@@ -482,7 +523,7 @@ def _parse_teacher_json(text: str) -> TeacherBatchOutput:
     fenced = re.search(r"```(?:json)?\s*(.*?)```", cleaned, flags=re.DOTALL | re.IGNORECASE)
     if fenced:
         cleaned = fenced.group(1).strip()
-    data = json.loads(cleaned)
+    data = _fill_teacher_format_gaps(json.loads(cleaned))
     if hasattr(TeacherBatchOutput, "model_validate"):
         return TeacherBatchOutput.model_validate(data)
     return TeacherBatchOutput.parse_obj(data)
@@ -1129,7 +1170,16 @@ def run_teacher_generation(
         scheduled_bucket_counts = [0 for _ in buckets]
         batch_inputs: list[tuple[int, dict[str, Any], str, str, list[dict[str, Any]], set[str]]] = []
         batch_rows_by_idx: dict[int, list[dict[str, Any]]] = {}
-        for _ in range(batch_window):
+        window_batches = batch_window
+        if refill_until_target:
+            window_batches = _teacher_window_batches(
+                max_batches=batch_window,
+                batch_size=batch_size,
+                target=target,
+                accepted=len(accepted),
+                rejected=len(rejected),
+            )
+        for _ in range(window_batches):
             batch_rows = _pop_teacher_batch_rows(
                 bucket_queues=bucket_queues,
                 quotas=quotas,
