@@ -64,12 +64,21 @@ Run each experiment from the repository root after the same setup and prepared-d
 ```bash
 # 1. Rank each subset by QE score without allocating candidates by length.
 make train-stage TRAIN_STAGE_ARCHIVE_EVERY_N_SUBSETS=4 EVAL_EVERY_N_SUBSETS=10 \
-  TRAIN_OVERRIDES='data.length_bucket_selection.enabled=false run.id=gemma4_e2b_full_lowqe_no_length_strat_seed42'
+  TRAIN_OVERRIDES='data.length_bucket_selection.enabled=false training.per_device_train_batch_size=1 logging.wandb.project=ads-ablation run.id=gemma4_e2b_full_lowqe_no_length_strat_seed42'
 
 # 2. Keep length stratification and give the teacher only the English source.
 make train-stage TRAIN_STAGE_ARCHIVE_EVERY_N_SUBSETS=4 EVAL_EVERY_N_SUBSETS=10 \
-  TRAIN_OVERRIDES='teacher.source_only=true run.id=gemma4_e2b_full_lowqe_source_only_seed42'
+  TRAIN_OVERRIDES='teacher.source_only=true training.per_device_train_batch_size=1 logging.wandb.project=ads-ablation run.id=gemma4_e2b_full_lowqe_source_only_seed42'
+
+# 3. Both: no length allocation and a source-only teacher.
+make train-stage USE_VENV=1 EVAL_EVERY_N_SUBSETS=10 \
+  TRAIN_OVERRIDES='data.length_bucket_selection.enabled=false teacher.source_only=true training.per_device_train_batch_size=1 logging.wandb.project=ads-ablation run.id=gemma4_e2b_full_lowqe_no_length_strat_source_only_seed42'
 ```
+
+Runs 1 and 2 were set up with `make set USE_VENV=1` and launched with `USE_VENV=1`.
+Run 3 keeps no checkpoint archive, so it fits a 150 GB disk; runs 1 and 2 need about 300 GB.
+The Makefile exports `UNSLOTH_COMPILE_DISABLE=1`, because Unsloth's compiled forward
+gives NaN gradients in Gemma 4 full SFT.
 
 Both runs prioritize low QE scores and use the student and teacher output filters.
 In the second run, the student translation is used for QE scoring. The teacher
@@ -87,7 +96,7 @@ these copies when you exclude the rolling `checkpoints/*` directory.
 - Torch stack: `torch==2.10.0`, `torchvision==0.25.0`, `torchaudio==2.10.0`
 - vLLM: `vllm==0.19.1`
 - Unsloth stack: `unsloth==2026.7.2`, `unsloth-zoo==2026.7.2`
-- HF training stack: `transformers==5.5.0`, `trl==0.24.0`, `datasets==3.4.1`
+- HF training stack: `transformers==5.5.0`, `tokenizers==0.22.2`, `trl==0.24.0`, `datasets==3.4.1`
 - Hugging Face transfer stack: `huggingface_hub>=1.14.0,<2`, `hf-xet>=1.5.0,<2`
 - FlashAttention2: `flash-attn==2.8.3`
 - NumPy: `numpy==2.2.6`

@@ -130,6 +130,7 @@ PIN_TORCH_VERSION ?= 2.10.0
 PIN_TORCHVISION_VERSION ?= 0.25.0
 PIN_TORCHAUDIO_VERSION ?= 2.10.0
 PIN_TRANSFORMERS_VERSION ?= 5.5.0
+PIN_TOKENIZERS_VERSION ?= 0.22.2
 PIN_TRL_VERSION ?= 0.24.0
 PIN_DATASETS_VERSION ?= 3.4.1
 PIN_UNSLOTH_VERSION ?= 2026.7.2
@@ -159,6 +160,8 @@ export TRANSFORMERS_VERBOSITY ?= error
 export TOKENIZERS_PARALLELISM ?= false
 export PYTHONWARNINGS ?= ignore
 export WANDB_SILENT ?= true
+# Unsloth's compiled forward gives NaN gradients in Gemma 4 full SFT.
+export UNSLOTH_COMPILE_DISABLE ?= 1
 
 # FlashAttention2 wheel hosted in a HF dataset.
 # - FLASH_ATTN_GPU_ARCH: auto | sm80 | sm120 | default
@@ -218,7 +221,7 @@ set:
 		--extra-index-url $(TORCH_INDEX_URL)
 	@$(REAL_ENV_PY) -m pip install --index-url $(TORCH_INDEX_URL) "xformers==0.0.34"
 	@$(REAL_ENV_PY) -m pip install \
-		tokenizers hydra-core omegaconf \
+		"tokenizers==$(PIN_TOKENIZERS_VERSION)" hydra-core omegaconf \
 		openai anthropic pydantic requests peft wandb sacrebleu \
 		sentencepiece bitsandbytes hf_transfer msgspec tyro torchao ninja
 	# Intentionally pin transformers 5.5.0 for Qwen3.5 architecture support
@@ -228,6 +231,8 @@ set:
 		"huggingface_hub>=$(PIN_HF_HUB_VERSION),<2" \
 		"hf-xet>=$(PIN_HF_XET_VERSION),<2"
 	@$(REAL_ENV_PY) -m pip install --upgrade "numpy==$(PIN_NUMPY_VERSION)"
+	# transformers 5.5.0 imports `kernels` when it is installed, and kernels 0.19 breaks that import.
+	@$(REAL_ENV_PY) -m pip uninstall -y kernels || true
 	# FlashAttention2: choose wheel by GPU arch (sm80/sm120) when possible.
 	@arch_choice="$(FLASH_ATTN_GPU_ARCH)"; \
 	selected_whl="$(FLASH_ATTN_WHL)"; \
